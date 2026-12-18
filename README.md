@@ -52,9 +52,4 @@ Seluruh data buku, sampul, berkas PDF, status halaman terakhir, log progres, cat
 - Android (Chrome atau Edge): buka Follion melalui HTTPS, lalu tekan tombol Pasang Follion di menu Profil atau pilih Install app dari menu peramban.
 - iOS (Safari): buka Follion melalui HTTPS di Safari, ketuk tombol Bagikan, lalu pilih Tambah ke Layar Utama.
 
-## Deploy ke Vercel
 
-1. Unggah proyek ini ke repositori Git (misalnya GitHub).
-2. Buka dasbor Vercel, pilih Add New Project, lalu impor repositori tersebut.
-3. Pilih preset framework Vite dengan build command `npm run build` dan output directory `dist`.
-4. Klik Deploy (aturan rewrite SPA dan header cache aset di `vercel.json` akan diterapkan otomatis).
