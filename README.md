@@ -34,9 +34,8 @@ npm run preview
 ## Struktur File
 
 ```text
-assets/          Ikon sumber aplikasi (icon.png)
-public/          Manifest PWA, service worker, ikon, serta cmap dan font PDF.js
-scripts/         Skrip pembuat varian ikon PWA
+assets/          Ikon sumber utama aplikasi (icon.png)
+public/          Manifest PWA, service worker, salinan icon.png, serta cmap dan font PDF.js
 src/             Kode sumber utama aplikasi React
   components/    Layar utama, pembaca PDF, navigasi, modal, dan komponen UI bersama
   db/            Wrapper IndexedDB, migrasi skema, transaksi atomik, dan event store

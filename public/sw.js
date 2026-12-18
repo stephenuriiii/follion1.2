@@ -5,22 +5,24 @@ const SHELL_ASSETS = [
   '/index.html',
   '/manifest.json',
   '/icon.png',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/icon-maskable-512.png',
-  '/icons/apple-touch-icon.png',
-  '/icons/favicon-32.png',
-  '/icons/favicon-48.png',
 ];
 const BUILD_ASSETS = [];
 const STATIC_PATH_SET = new Set([...SHELL_ASSETS, ...BUILD_ASSETS]);
 
 self.addEventListener('install', (event) => {
-  const urls = Array.from(new Set([...SHELL_ASSETS, ...BUILD_ASSETS]));
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(urls))
+      .then(async (cache) => {
+        await Promise.all(
+          SHELL_ASSETS.map((url) =>
+            cache.add(new Request(url, { cache: 'reload' }))
+          )
+        );
+        if (BUILD_ASSETS.length > 0) {
+          await cache.addAll(BUILD_ASSETS);
+        }
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -110,19 +112,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Aset shell statis: cache-first dengan pembaruan latar
+  // Aset shell statis: cache-first dari cache versi build saat ini dengan pembaruan latar
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const fetchPromise = fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(request).then((cached) => {
+        const fetchPromise = fetch(request)
+          .then((response) => {
+            if (response.ok) {
+              cache.put(request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    )
   );
 });
