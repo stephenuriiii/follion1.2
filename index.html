@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="id" style="background-color: #FFFFFF;">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#FFFFFF" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="description" content="Follion - Catatan bacaan pribadi yang ringan dan berjalan offline." />
+    <title>Follion</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background-color: #FFFFFF;
+      }
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: #FFFFFF;
+      }
+      #boot-splash img {
+        max-width: 100%;
+        max-height: 100%;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        display: block;
+      }
+    </style>
+  </head>
+  <body style="background-color: #FFFFFF;">
+    <div id="boot-splash" aria-hidden="true"></div>
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('follion_first_splash_seen') !== '1') {
+            window.__follionFirstSplashStart = Date.now();
+            var splash = document.getElementById('boot-splash');
+            if (splash) {
+              var img = document.createElement('img');
+              img.src = '/icon.png';
+              img.alt = '';
+              splash.appendChild(img);
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

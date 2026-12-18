@@ -1,0 +1,24 @@
+# Dependensi dan hasil build
+node_modules/
+dist/
+coverage/
+.vercel/
+
+# Environment
+.env
+.env.*
+*.local
+
+# Log
+*.log
+npm-debug.log*
+
+# Editor dan sistem operasi
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+desktop.ini
+.antigravity-progress.md
+
+antigrafity.md
