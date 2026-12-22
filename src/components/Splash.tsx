@@ -19,10 +19,12 @@ export function Splash({ ready }: SplashProps) {
 
   useEffect(() => {
     if (!ready || dismissedRef.current) return;
-    dismissedRef.current = true;
 
     const splashEl = document.getElementById('boot-splash');
-    if (!splashEl) return;
+    if (!splashEl) {
+      dismissedRef.current = true;
+      return;
+    }
 
     let isFirstOpen = false;
     try {
@@ -45,6 +47,7 @@ export function Splash({ ready }: SplashProps) {
     };
 
     if (!isFirstOpen) {
+      dismissedRef.current = true;
       restoreBackground();
       splashEl.remove();
       return;
@@ -61,6 +64,7 @@ export function Splash({ ready }: SplashProps) {
     let tween: gsap.core.Tween | null = null;
     const timer = window.setTimeout(() => {
       if (reduceMotion) {
+        dismissedRef.current = true;
         restoreBackground();
         splashEl.remove();
         markSeen();
@@ -73,6 +77,7 @@ export function Splash({ ready }: SplashProps) {
         duration: 0.35,
         ease: 'power2.out',
         onComplete: () => {
+          dismissedRef.current = true;
           splashEl.remove();
           markSeen();
         },

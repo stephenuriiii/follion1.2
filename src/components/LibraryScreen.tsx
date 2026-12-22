@@ -264,7 +264,9 @@ export function LibraryScreen({ initialStatus }: LibraryScreenProps) {
                     <CoverImage
                       bookId={book.id}
                       title={book.title}
+                      imageVersion={book.imageVersion}
                       updatedAt={book.updatedAt}
+                      lazy
                       className="w-full aspect-[2/3]"
                     />
                     <div className="min-w-0 flex-1 flex flex-col mt-1.5 w-full">

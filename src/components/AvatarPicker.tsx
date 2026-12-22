@@ -1,8 +1,10 @@
 import { useId, useState, type ChangeEvent } from 'react';
 import {
+  blobToDataUrl,
   compressAvatar,
   ImageValidationError,
 } from '../utils/imageHelpers';
+import { beginBusyOperation, endBusyOperation } from '../utils/pwa';
 import { Avatar } from './Avatar';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Button } from './UI';
@@ -30,11 +32,13 @@ export function AvatarPicker({
 }: AvatarPickerProps) {
   const inputId = useId();
   const [processing, setProcessing] = useState(false);
+  const [optimisticUrl, setOptimisticUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const isDisabled = busy || processing;
   const trimmedName = (name ?? '').trim();
+  const displayedAvatarUrl = optimisticUrl ?? avatarUrl;
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -43,8 +47,11 @@ export function AvatarPicker({
 
     setProcessing(true);
     setErrorMsg(null);
+    beginBusyOperation();
     try {
       const blob = await compressAvatar(file);
+      const previewDataUrl = await blobToDataUrl(blob);
+      setOptimisticUrl(previewDataUrl);
       await onSelectBlob(blob);
     } catch (err) {
       if (err instanceof ImageValidationError) {
@@ -52,10 +59,12 @@ export function AvatarPicker({
       } else if (err instanceof Error && err.message) {
         setErrorMsg(err.message);
       } else {
-        setErrorMsg('Gagal memproses foto profil.');
+        setErrorMsg('Gambar tidak bisa diproses, coba JPG atau PNG lain.');
       }
     } finally {
+      setOptimisticUrl(null);
       setProcessing(false);
+      endBusyOperation();
     }
   }
 
@@ -63,6 +72,7 @@ export function AvatarPicker({
     if (!onRemove) return;
     setProcessing(true);
     setErrorMsg(null);
+    beginBusyOperation();
     try {
       await onRemove();
       setConfirmOpen(false);
@@ -75,13 +85,14 @@ export function AvatarPicker({
       setConfirmOpen(false);
     } finally {
       setProcessing(false);
+      endBusyOperation();
     }
   }
 
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-3">
-        <Avatar name={name} avatarUrl={avatarUrl} size={size} />
+        <Avatar name={name} avatarUrl={displayedAvatarUrl} size={size} />
 
         <div className="min-w-0 flex-1 space-y-1.5">
           {trimmedName || subtitle ? (
@@ -111,7 +122,7 @@ export function AvatarPicker({
               <span>
                 {processing
                   ? 'Memproses...'
-                  : avatarUrl
+                  : displayedAvatarUrl
                     ? 'Ubah foto'
                     : 'Tambah foto'}
               </span>
@@ -125,7 +136,7 @@ export function AvatarPicker({
               className="sr-only"
             />
 
-            {avatarUrl && onRemove ? (
+            {displayedAvatarUrl && onRemove ? (
               <Button
                 variant="outline"
                 size="sm"

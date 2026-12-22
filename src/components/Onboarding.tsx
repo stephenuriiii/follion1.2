@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import gsap from 'gsap';
 import { Check } from 'lucide-react';
 import type { UserAvatar, UserProfile, UserPurpose } from '../types';
 import { saveAvatar, saveProfile, setSetting } from '../db/indexedDB';
 import { today } from '../utils/dateHelpers';
+import { blobToDataUrl } from '../utils/imageHelpers';
 import { hydrateProfileStore } from '../utils/profileStore';
 import { requestPersistentStorage } from '../utils/pwa';
 import { navigate } from '../utils/router';
@@ -31,20 +32,18 @@ export function Onboarding({ onComplete }: OnboardingProps) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (avatarPreviewUrl) {
-        URL.revokeObjectURL(avatarPreviewUrl);
-      }
-    };
-  }, [avatarPreviewUrl]);
-
-  function replaceAvatarPreview(nextBlob: Blob | null) {
+  async function replaceAvatarPreview(nextBlob: Blob | null) {
     setAvatarBlob(nextBlob);
-    setAvatarPreviewUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return nextBlob ? URL.createObjectURL(nextBlob) : null;
-    });
+    if (!nextBlob) {
+      setAvatarPreviewUrl(null);
+      return;
+    }
+    try {
+      const dataUrl = await blobToDataUrl(nextBlob);
+      setAvatarPreviewUrl(dataUrl);
+    } catch {
+      setAvatarPreviewUrl(null);
+    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -79,8 +78,9 @@ export function Onboarding({ onComplete }: OnboardingProps) {
       await setSetting('storagePersisted', persisted);
       await import('./DashboardScreen');
 
+      await hydrateProfileStore(profile, savedAvatar);
+
       const finish = () => {
-        hydrateProfileStore(profile, savedAvatar);
         navigate('/');
         onComplete(profile);
       };

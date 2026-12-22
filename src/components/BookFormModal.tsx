@@ -18,16 +18,17 @@ import {
   STATUS_LABELS,
 } from '../utils/bookHelpers';
 import { isValidYmd, today } from '../utils/dateHelpers';
+import { getStoreVersion } from '../db/dbEvents';
 import {
   invalidateBlobCacheForId,
   primeCachedBlobUrl,
 } from '../utils/blobUrlCache';
 import {
+  blobToDataUrl,
   compressCoverImage,
-  createManagedObjectUrl,
   ImageValidationError,
-  revokeManagedObjectUrl,
 } from '../utils/imageHelpers';
+import { beginBusyOperation, endBusyOperation } from '../utils/pwa';
 import {
   formatPdfSizeId,
   inspectPdfAndExtractCover,
@@ -92,7 +93,6 @@ export function BookFormModal({
     if (!open) return;
 
     let cancelled = false;
-    let activeUrl: string | null = null;
 
     setTitle(book?.title ?? '');
     setAuthor(book?.author ?? '');
@@ -120,9 +120,16 @@ export function BookFormModal({
 
     if (book) {
       void getCover(book.id).then((blob) => {
-        if (cancelled || !blob) return;
-        activeUrl = createManagedObjectUrl(blob);
-        setCoverPreviewUrl(activeUrl);
+        if (cancelled || !blob || blob.size <= 0) return;
+        void blobToDataUrl(blob)
+          .then((dataUrl) => {
+            if (!cancelled) {
+              setCoverPreviewUrl(dataUrl);
+            }
+          })
+          .catch(() => {
+            // Abaikan pratinjau jika blob rusak
+          });
       });
       void getPdfMeta(book.id).then((meta) => {
         if (cancelled) return;
@@ -132,18 +139,8 @@ export function BookFormModal({
 
     return () => {
       cancelled = true;
-      if (activeUrl) {
-        revokeManagedObjectUrl(activeUrl);
-      }
     };
   }, [open, book]);
-
-  function replacePreviewUrl(nextUrl: string | null) {
-    setCoverPreviewUrl((prev) => {
-      if (prev) revokeManagedObjectUrl(prev);
-      return nextUrl;
-    });
-  }
 
   async function handleCoverChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -152,27 +149,29 @@ export function BookFormModal({
 
     setCoverProcessing(true);
     setErrorMsg(null);
+    beginBusyOperation();
     try {
       const compressed = await compressCoverImage(file);
-      const url = createManagedObjectUrl(compressed);
+      const previewUrl = await blobToDataUrl(compressed);
       setNewCoverBlob(compressed);
       setCoverRemoved(false);
-      replacePreviewUrl(url);
+      setCoverPreviewUrl(previewUrl);
     } catch (err) {
       if (err instanceof ImageValidationError) {
         setErrorMsg(err.message);
       } else {
-        setErrorMsg('Gagal memproses gambar sampul.');
+        setErrorMsg('Gambar tidak bisa diproses, coba JPG atau PNG lain.');
       }
     } finally {
       setCoverProcessing(false);
+      endBusyOperation();
     }
   }
 
   function handleRemoveCover() {
     setNewCoverBlob(null);
     setCoverRemoved(true);
-    replacePreviewUrl(null);
+    setCoverPreviewUrl(null);
   }
 
   async function handlePdfChange(event: ChangeEvent<HTMLInputElement>) {
@@ -182,15 +181,16 @@ export function BookFormModal({
 
     setPdfProcessing(true);
     setErrorMsg(null);
+    beginBusyOperation();
     try {
       const { totalPages, coverBlob } = await inspectPdfAndExtractCover(file);
-      const url = createManagedObjectUrl(coverBlob);
+      const previewUrl = await blobToDataUrl(coverBlob);
       setNewPdfFile(file);
       setNewPdfTotalPages(totalPages);
       setPdfRemoved(false);
       setNewCoverBlob(coverBlob);
       setCoverRemoved(false);
-      replacePreviewUrl(url);
+      setCoverPreviewUrl(previewUrl);
       if (!totalPagesInput.trim()) {
         setTotalPagesInput(String(totalPages));
       }
@@ -204,6 +204,7 @@ export function BookFormModal({
       }
     } finally {
       setPdfProcessing(false);
+      endBusyOperation();
     }
   }
 
@@ -274,9 +275,14 @@ export function BookFormModal({
 
     setSaving(true);
     setErrorMsg(null);
+    beginBusyOperation();
 
     try {
       const nowIso = new Date().toISOString();
+      const nextImageVersion =
+        newCoverBlob || coverRemoved
+          ? (book?.imageVersion ?? 0) + 1
+          : (book?.imageVersion ?? 0);
       const nextHasPdf = newPdfFile
         ? true
         : pdfRemoved
@@ -309,6 +315,7 @@ export function BookFormModal({
             hasPdf: nextHasPdf,
             pdfFileName: nextPdfFileName,
             pdfSizeBytes: nextPdfSizeBytes,
+            imageVersion: nextImageVersion,
             updatedAt: nowIso,
           }
         : {
@@ -330,6 +337,7 @@ export function BookFormModal({
             hasPdf: nextHasPdf,
             pdfFileName: nextPdfFileName,
             pdfSizeBytes: nextPdfSizeBytes,
+            imageVersion: nextImageVersion,
             createdAt: nowIso,
             updatedAt: nowIso,
           };
@@ -379,12 +387,6 @@ export function BookFormModal({
           ? { type: 'delete' }
           : { type: 'keep' };
 
-      if (newCoverBlob) {
-        primeCachedBlobUrl(finalBook.id, finalBook.updatedAt, newCoverBlob);
-      } else if (coverRemoved) {
-        invalidateBlobCacheForId(finalBook.id);
-      }
-
       try {
         await saveBookWithCoverAtomic(
           finalBook,
@@ -396,6 +398,13 @@ export function BookFormModal({
         invalidateBlobCacheForId(finalBook.id);
         throw writeErr;
       }
+
+      if (newCoverBlob) {
+        const versionKey = `v${finalBook.imageVersion ?? 0}:${finalBook.updatedAt}::${getStoreVersion('covers')}`;
+        await primeCachedBlobUrl(finalBook.id, versionKey, newCoverBlob);
+      } else if (coverRemoved) {
+        invalidateBlobCacheForId(finalBook.id);
+      }
       onSaved(finalBook);
     } catch (err) {
       if (err instanceof DatabaseError) {
@@ -405,6 +414,7 @@ export function BookFormModal({
       }
     } finally {
       setSaving(false);
+      endBusyOperation();
     }
   }
 
@@ -445,8 +455,15 @@ export function BookFormModal({
             <div className="flex items-center gap-3">
               {coverPreviewUrl ? (
                 <img
+                  key={coverPreviewUrl}
                   src={coverPreviewUrl}
                   alt="Pratinjau sampul"
+                  onLoad={(e) => {
+                    if (e.currentTarget.naturalWidth <= 0) {
+                      setCoverPreviewUrl(null);
+                    }
+                  }}
+                  onError={() => setCoverPreviewUrl(null)}
                   className="w-14 h-20 object-cover rounded-[var(--radius-sm)] border border-[var(--beige)] shrink-0"
                 />
               ) : (

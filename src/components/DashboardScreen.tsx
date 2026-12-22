@@ -57,6 +57,11 @@ export function DashboardScreen({ profile }: DashboardScreenProps) {
   const pendingDeltaRef = useRef<DeltaSnapshot | null>(null);
   const [deltaSeq, setDeltaSeq] = useState(0);
   const { avatarUrl } = useProfile();
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [avatarUrl]);
 
   const [books, setBooks] = useState<Book[]>([]);
   const [logs, setLogs] = useState<ProgressLog[]>([]);
@@ -418,12 +423,19 @@ export function DashboardScreen({ profile }: DashboardScreenProps) {
               className="relative shrink-0 bg-transparent border-0 p-0 cursor-pointer rounded-full"
             >
               <div className="w-11 h-11 rounded-full overflow-hidden ring-2 ring-[var(--card-surface)] bg-[var(--terracotta)] shadow-sm flex items-center justify-center">
-                {avatarUrl ? (
+                {avatarUrl && !avatarError ? (
                   <img
+                    key={avatarUrl}
                     src={avatarUrl}
                     alt={`Foto profil ${profile.name}`}
                     width={44}
                     height={44}
+                    onLoad={(e) => {
+                      if (e.currentTarget.naturalWidth <= 0) {
+                        setAvatarError(true);
+                      }
+                    }}
+                    onError={() => setAvatarError(true)}
                     className="w-full h-full object-cover block"
                   />
                 ) : (
@@ -600,6 +612,7 @@ export function DashboardScreen({ profile }: DashboardScreenProps) {
                             <CoverImage
                               bookId={book.id}
                               title={book.title}
+                              imageVersion={book.imageVersion}
                               updatedAt={book.updatedAt}
                               size="md"
                               className="w-[68px] aspect-[2/3] shrink-0"
@@ -951,6 +964,7 @@ export function DashboardScreen({ profile }: DashboardScreenProps) {
                 <CoverImage
                   bookId={book.id}
                   title={book.title}
+                  imageVersion={book.imageVersion}
                   updatedAt={book.updatedAt}
                   className="w-full aspect-[2/3]"
                 />
@@ -989,6 +1003,7 @@ export function DashboardScreen({ profile }: DashboardScreenProps) {
                 <CoverImage
                   bookId={book.id}
                   title={book.title}
+                  imageVersion={book.imageVersion}
                   updatedAt={book.updatedAt}
                   className="w-full aspect-[2/3]"
                 />

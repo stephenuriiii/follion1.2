@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import gsap from 'gsap';
 import { X } from 'lucide-react';
+import { notifyUiSettledForReload } from '../utils/pwa';
 import { IconButton } from './UI';
 
 interface ModalProps {
@@ -96,6 +97,7 @@ export function Modal({
       window.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = prevOverflow;
       previousFocused?.focus();
+      notifyUiSettledForReload();
     };
   }, [open]);
 

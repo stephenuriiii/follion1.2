@@ -27,6 +27,7 @@ export interface Book {
   hasPdf?: boolean;
   pdfFileName?: string | null;
   pdfSizeBytes?: number | null;
+  imageVersion?: number;
   createdAt: string;
   updatedAt: string;
 }

@@ -9,6 +9,47 @@ const installListeners = new Set<() => void>();
 let waitingWorker: ServiceWorker | null = null;
 const updateListeners = new Set<() => void>();
 
+let activeBusyCount = 0;
+let pendingControllerReload = false;
+let swReloading = false;
+
+function isEditingOrDialogOpen(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.querySelector('[role="dialog"]') !== null) return true;
+  const active = document.activeElement;
+  if (!active) return false;
+  const tag = active.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return (active as HTMLElement).isContentEditable === true;
+}
+
+export function isReloadBlocked(): boolean {
+  return activeBusyCount > 0 || isEditingOrDialogOpen();
+}
+
+function flushPendingReloadIfSafe(): void {
+  if (!pendingControllerReload || swReloading) return;
+  if (isReloadBlocked()) return;
+  swReloading = true;
+  pendingControllerReload = false;
+  window.location.reload();
+}
+
+export function beginBusyOperation(): void {
+  activeBusyCount += 1;
+}
+
+export function endBusyOperation(): void {
+  activeBusyCount = Math.max(0, activeBusyCount - 1);
+  if (activeBusyCount === 0) {
+    window.setTimeout(flushPendingReloadIfSafe, 0);
+  }
+}
+
+export function notifyUiSettledForReload(): void {
+  window.setTimeout(flushPendingReloadIfSafe, 0);
+}
+
 export function initInstallPromptListener(): void {
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
@@ -69,11 +110,14 @@ export function registerProductionServiceWorker(): void {
   }
 
   const hadController = Boolean(navigator.serviceWorker.controller);
-  let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController) return;
-    if (refreshing) return;
-    refreshing = true;
+    if (swReloading) return;
+    if (isReloadBlocked()) {
+      pendingControllerReload = true;
+      return;
+    }
+    swReloading = true;
     window.location.reload();
   });
 

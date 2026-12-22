@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { UserAvatar, UserProfile } from '../types';
+import { blobToDataUrl } from './imageHelpers';
 
 export interface ProfileSnapshot {
   profile: UserProfile | null;
@@ -15,20 +16,12 @@ let snapshot: ProfileSnapshot = {
   loaded: false,
 };
 
+let avatarSeq = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
   for (const listener of listeners) {
     listener();
-  }
-}
-
-function revokeUrlSafely(url: string | null): void {
-  if (!url) return;
-  try {
-    URL.revokeObjectURL(url);
-  } catch {
-    // Abaikan jika URL sudah dicabut
   }
 }
 
@@ -41,22 +34,56 @@ export function subscribeProfile(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function hydrateProfileStore(
+async function applyAvatarAsync(
+  avatar: UserAvatar | null | undefined,
+  seq: number
+): Promise<void> {
+  if (!avatar || !avatar.blob || avatar.blob.size <= 0) {
+    if (seq !== avatarSeq) return;
+    if (snapshot.avatarUrl !== null || snapshot.avatarUpdatedAt !== null) {
+      snapshot = {
+        ...snapshot,
+        avatarUrl: null,
+        avatarUpdatedAt: null,
+      };
+      emit();
+    }
+    return;
+  }
+
+  try {
+    const dataUrl = await blobToDataUrl(avatar.blob);
+    if (seq !== avatarSeq) return;
+    snapshot = {
+      ...snapshot,
+      avatarUrl: dataUrl,
+      avatarUpdatedAt: avatar.updatedAt,
+    };
+    emit();
+  } catch {
+    if (seq !== avatarSeq) return;
+    snapshot = {
+      ...snapshot,
+      avatarUrl: null,
+      avatarUpdatedAt: null,
+    };
+    emit();
+  }
+}
+
+export async function hydrateProfileStore(
   profile: UserProfile | null,
   avatar?: UserAvatar | null
-): void {
-  const prevUrl = snapshot.avatarUrl;
-  const nextUrl = avatar?.blob ? URL.createObjectURL(avatar.blob) : null;
+): Promise<void> {
+  const seq = ++avatarSeq;
   snapshot = {
+    ...snapshot,
     profile,
-    avatarUrl: nextUrl,
-    avatarUpdatedAt: avatar?.updatedAt ?? null,
     loaded: true,
+    ...(avatar ? {} : { avatarUrl: null, avatarUpdatedAt: null }),
   };
-  if (prevUrl && prevUrl !== nextUrl) {
-    revokeUrlSafely(prevUrl);
-  }
   emit();
+  await applyAvatarAsync(avatar, seq);
 }
 
 export function setStoredProfile(profile: UserProfile | null): void {
@@ -68,29 +95,21 @@ export function setStoredProfile(profile: UserProfile | null): void {
   emit();
 }
 
-export function updateAvatarInStore(avatar: UserAvatar | null): void {
-  const prevUrl = snapshot.avatarUrl;
-  const nextUrl = avatar?.blob ? URL.createObjectURL(avatar.blob) : null;
-  snapshot = {
-    ...snapshot,
-    avatarUrl: nextUrl,
-    avatarUpdatedAt: avatar?.updatedAt ?? null,
-  };
-  if (prevUrl && prevUrl !== nextUrl) {
-    revokeUrlSafely(prevUrl);
-  }
-  emit();
+export async function updateAvatarInStore(
+  avatar: UserAvatar | null
+): Promise<void> {
+  const seq = ++avatarSeq;
+  await applyAvatarAsync(avatar, seq);
 }
 
 export function resetProfileStore(): void {
-  const prevUrl = snapshot.avatarUrl;
+  avatarSeq += 1;
   snapshot = {
     profile: null,
     avatarUrl: null,
     avatarUpdatedAt: null,
     loaded: true,
   };
-  revokeUrlSafely(prevUrl);
   emit();
 }
 

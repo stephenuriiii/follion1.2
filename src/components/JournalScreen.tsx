@@ -318,7 +318,9 @@ export function JournalScreen() {
                           <CoverImage
                             bookId={item.bookId}
                             title={bookTitle}
+                            imageVersion={book?.imageVersion}
                             updatedAt={book?.updatedAt}
+                            lazy
                             size="sm"
                             className="w-9 aspect-[2/3]"
                           />
@@ -419,7 +421,9 @@ export function JournalScreen() {
                         <CoverImage
                           bookId={item.bookId}
                           title={bookTitle}
+                          imageVersion={book?.imageVersion}
                           updatedAt={book?.updatedAt}
+                          lazy
                           size="sm"
                           className="w-9 aspect-[2/3]"
                         />

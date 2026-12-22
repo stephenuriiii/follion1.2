@@ -39,6 +39,7 @@ import type { UserAvatar } from '../types';
 import { clearAllBlobCache } from '../utils/blobUrlCache';
 import { clampPercent, STATUS_LABELS } from '../utils/bookHelpers';
 import { isValidYmd, today, toLocalYmd } from '../utils/dateHelpers';
+import { blobToDataUrl, dataUrlToBlob } from '../utils/imageHelpers';
 import { formatPdfSizeId } from '../utils/pdfHelpers';
 import {
   hydrateProfileStore,
@@ -77,34 +78,6 @@ const PURPOSE_OPTIONS: ReadonlyArray<{ value: UserPurpose; label: string }> = [
   { value: 'collection', label: 'Sekadar koleksi pribadi' },
 ];
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('Gagal membaca blob sampul.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function dataUrlToBlob(dataUrl: string): Blob | null {
-  try {
-    const parts = dataUrl.split(',');
-    const header = parts[0];
-    const body = parts[1];
-    if (!header || !body) return null;
-    const match = /^data:(image\/[a-z0-9.+-]+);base64$/i.exec(header);
-    if (!match || !match[1]) return null;
-    const bin = atob(body);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    return new Blob([bytes], { type: match[1] });
-  } catch {
-    return null;
-  }
-}
-
 function blobToBase64Parts(blob: Blob): Promise<{ mime: string; data: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -134,6 +107,7 @@ function base64PartsToBlob(mime: string, data: string): Blob | null {
     const clean = data.includes(',') ? data.split(',')[1] ?? '' : data;
     if (!clean.trim()) return null;
     const bin = atob(clean);
+    if (bin.length === 0) return null;
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
@@ -241,6 +215,12 @@ function validateAndParseBackup(raw: unknown): BackupImportPayload {
       hasPdf,
       pdfFileName,
       pdfSizeBytes,
+      imageVersion:
+        typeof b.imageVersion === 'number' &&
+        Number.isInteger(b.imageVersion) &&
+        b.imageVersion >= 0
+          ? b.imageVersion
+          : 0,
       createdAt: typeof b.createdAt === 'string' && b.createdAt ? b.createdAt : nowIso,
       updatedAt: typeof b.updatedAt === 'string' && b.updatedAt ? b.updatedAt : nowIso,
     });
@@ -622,8 +602,13 @@ export function ProfileScreen({
 
       const encodedCovers: Array<{ bookId: string; dataUrl: string }> = [];
       for (const c of covers) {
-        const dataUrl = await blobToDataUrl(c.blob);
-        if (dataUrl) encodedCovers.push({ bookId: c.bookId, dataUrl });
+        if (!c.blob || c.blob.size <= 0) continue;
+        try {
+          const dataUrl = await blobToDataUrl(c.blob);
+          if (dataUrl) encodedCovers.push({ bookId: c.bookId, dataUrl });
+        } catch {
+          // Lewati sampul rusak saat ekspor
+        }
       }
 
       let encodedAvatar: { mime: string; data: string; updatedAt: string } | null =
@@ -697,12 +682,13 @@ export function ProfileScreen({
     setErrorMsg(null);
     try {
       await importBackupAtomic(mode, pendingImport);
+      clearAllBlobCache();
       const [nextProfile, nextAvatar] = await Promise.all([
         getProfile(),
         getAvatar(),
       ]);
       const resolvedProfile = nextProfile ?? profile;
-      hydrateProfileStore(resolvedProfile, nextAvatar ?? null);
+      await hydrateProfileStore(resolvedProfile, nextAvatar ?? null);
       if (mode === 'replace' && nextProfile) {
         onProfileUpdated(nextProfile);
       }
@@ -898,14 +884,14 @@ export function ProfileScreen({
                 blob,
                 updatedAt: new Date().toISOString(),
               };
-              updateAvatarInStore(avatarRecord);
               await saveAvatar(avatarRecord);
+              await updateAvatarInStore(avatarRecord);
               setErrorMsg(null);
               setStatusMsg('Foto profil diperbarui.');
             }}
             onRemove={async () => {
-              updateAvatarInStore(null);
               await deleteAvatar();
+              await updateAvatarInStore(null);
               setErrorMsg(null);
               setStatusMsg('Foto profil dihapus.');
             }}

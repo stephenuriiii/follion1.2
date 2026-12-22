@@ -36,11 +36,12 @@ import {
   saveBookAndLogsAtomic,
   saveBookWithCoverAtomic,
 } from '../db/indexedDB';
-import { useOnStoresChange } from '../db/dbEvents';
+import { getStoreVersion, useOnStoresChange } from '../db/dbEvents';
 import {
   invalidateBlobCacheForId,
   primeCachedBlobUrl,
 } from '../utils/blobUrlCache';
+import { beginBusyOperation, endBusyOperation } from '../utils/pwa';
 import {
   applyManualStatusChange,
   checkManualStatusChange,
@@ -336,6 +337,7 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
 
     setPdfProcessing(true);
     setErrorMsg(null);
+    beginBusyOperation();
     try {
       const { totalPages, coverBlob } = await inspectPdfAndExtractCover(file);
       const nowIso = new Date().toISOString();
@@ -345,6 +347,7 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
         hasPdf: true,
         pdfFileName: file.name,
         pdfSizeBytes: file.size,
+        imageVersion: (book.imageVersion ?? 0) + 1,
         updatedAt: nowIso,
       };
       let nextLogs: ProgressLog[] | undefined;
@@ -360,7 +363,6 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
         nextLogs = recalc.logs;
       }
 
-      primeCachedBlobUrl(nextBook.id, nextBook.updatedAt, coverBlob);
       try {
         await saveBookWithCoverAtomic(
           nextBook,
@@ -382,6 +384,10 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
         throw writeErr;
       }
 
+      const nextCoverVer = coverVersion + 1;
+      const versionKey = `v${nextBook.imageVersion ?? 0}:${nextBook.updatedAt}:${nextCoverVer}:${getStoreVersion('covers')}`;
+      await primeCachedBlobUrl(nextBook.id, versionKey, coverBlob);
+
       setBook(nextBook);
       if (nextLogs) setLogs(nextLogs);
       setPdfMeta({
@@ -392,7 +398,7 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
         updatedAt: nowIso,
       });
       setReaderState(null);
-      setCoverVersion((v) => v + 1);
+      setCoverVersion(nextCoverVer);
     } catch (err) {
       if (err instanceof PdfValidationError || err instanceof DatabaseError) {
         setErrorMsg(
@@ -405,6 +411,7 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
       }
     } finally {
       setPdfProcessing(false);
+      endBusyOperation();
     }
   }
 
@@ -503,6 +510,7 @@ export function BookDetailScreen({ bookId, initialTab }: BookDetailScreenProps) 
           <CoverImage
             bookId={book.id}
             title={book.title}
+            imageVersion={book.imageVersion}
             updatedAt={book.updatedAt}
             refreshKey={coverVersion}
             size="lg"

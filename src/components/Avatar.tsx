@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
 
 export type AvatarSize = 24 | 40 | 44 | 56 | 64 | 104;
@@ -33,20 +34,37 @@ export function Avatar({
   size,
   className = '',
 }: AvatarProps) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [avatarUrl]);
+
   const trimmed = (name ?? '').trim();
   const initial = trimmed ? trimmed.charAt(0).toUpperCase() : '';
   const sizeClass = SIZE_CLASSES[size];
 
-  if (avatarUrl) {
+  if (avatarUrl && !imgError) {
     return (
       <span
         className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 bg-[var(--beige)] border border-[var(--beige)] ${sizeClass} ${className}`}
       >
         <img
+          key={avatarUrl}
           src={avatarUrl}
           alt={trimmed ? `Foto profil ${trimmed}` : 'Foto profil'}
           width={size}
           height={size}
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth <= 0) {
+              console.warn('Foto profil berdimensi nol.');
+              setImgError(true);
+            }
+          }}
+          onError={() => {
+            console.warn('Gagal menampilkan foto profil.');
+            setImgError(true);
+          }}
           className="w-full h-full object-cover block"
         />
       </span>

@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import { recomputeLogSeries } from '../utils/bookHelpers';
 import { isValidYmd, today } from '../utils/dateHelpers';
+import { dataUrlToBlob } from '../utils/imageHelpers';
 import { emitStoreChanges, type DbStoreName } from './dbEvents';
 
 const DB_NAME = 'bookqu-db';
@@ -209,6 +210,66 @@ export type PdfWriteAction =
   | { type: 'put'; pdf: Omit<BookPdf, 'bookId'> }
   | { type: 'delete' };
 
+interface StoredImageRecord {
+  buffer?: ArrayBuffer;
+  mimeType?: string;
+  byteLength?: number;
+  blob?: Blob;
+}
+
+interface StoredCoverRecord extends StoredImageRecord {
+  bookId: string;
+}
+
+interface StoredAvatarRecord extends StoredImageRecord {
+  updatedAt: string;
+}
+
+async function prepareStoredImage(
+  blob: Blob,
+  context: string
+): Promise<{ buffer: ArrayBuffer; mimeType: string; byteLength: number }> {
+  if (!blob || blob.size <= 0) {
+    throw new DatabaseError(`Data gambar untuk ${context} kosong.`);
+  }
+  const buffer = await blob.arrayBuffer();
+  if (buffer.byteLength <= 0 || buffer.byteLength !== blob.size) {
+    throw new DatabaseError(`Data gambar untuk ${context} tidak utuh.`);
+  }
+  return {
+    buffer,
+    mimeType: blob.type || 'image/jpeg',
+    byteLength: buffer.byteLength,
+  };
+}
+
+function extractStoredBlob(record: StoredImageRecord | undefined | null): Blob | null {
+  if (!record) return null;
+  if (record.buffer instanceof ArrayBuffer) {
+    if (record.buffer.byteLength <= 0) return null;
+    if (
+      typeof record.byteLength === 'number' &&
+      record.buffer.byteLength !== record.byteLength
+    ) {
+      return null;
+    }
+    return new Blob([record.buffer], {
+      type: record.mimeType || 'image/jpeg',
+    });
+  }
+  if (record.buffer && ArrayBuffer.isView(record.buffer)) {
+    const view = record.buffer as ArrayBufferView;
+    if (view.byteLength <= 0) return null;
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+    return new Blob([copy], { type: record.mimeType || 'image/jpeg' });
+  }
+  if (record.blob instanceof Blob) {
+    return record.blob.size > 0 ? record.blob : null;
+  }
+  return null;
+}
+
 /**
  * Menyimpan buku, perubahan sampul, perubahan PDF, dan (opsional) pembaruan log progres
  * dalam satu transaksi atomik readwrite.
@@ -219,6 +280,11 @@ export async function saveBookWithCoverAtomic(
   updatedLogs?: readonly ProgressLog[],
   pdfAction: PdfWriteAction = { type: 'keep' }
 ): Promise<void> {
+  const preparedCover =
+    coverAction.type === 'put'
+      ? await prepareStoredImage(coverAction.blob, 'sampul buku')
+      : null;
+
   const db = await openDatabase();
   const storeNames: string[] = [STORES.books];
   if (coverAction.type !== 'keep') storeNames.push(STORES.covers);
@@ -230,11 +296,11 @@ export async function saveBookWithCoverAtomic(
   const tx = db.transaction(storeNames, 'readwrite');
   tx.objectStore(STORES.books).put(book);
 
-  if (coverAction.type === 'put') {
+  if (preparedCover) {
     tx.objectStore(STORES.covers).put({
       bookId: book.id,
-      blob: coverAction.blob,
-    } satisfies BookCover);
+      ...preparedCover,
+    } satisfies StoredCoverRecord);
   } else if (coverAction.type === 'delete') {
     tx.objectStore(STORES.covers).delete(book.id);
   }
@@ -265,6 +331,23 @@ export async function saveBookWithCoverAtomic(
   }
 
   await txDone(tx, 'menyimpan data buku');
+
+  if (preparedCover) {
+    const verified = await getCover(book.id);
+    if (!verified || verified.size !== preparedCover.byteLength) {
+      try {
+        const cleanupTx = db.transaction(STORES.covers, 'readwrite');
+        cleanupTx.objectStore(STORES.covers).delete(book.id);
+        await txDone(cleanupTx, 'membersihkan sampul tidak valid');
+      } catch {
+        // Abaikan jika pembersihan gagal
+      }
+      throw new DatabaseError(
+        'Verifikasi penyimpanan sampul gagal: ukuran berkas tidak cocok. Coba lagi.'
+      );
+    }
+  }
+
   const changed: DbStoreName[] = ['books'];
   if (coverAction.type !== 'keep') changed.push('covers');
   if (pdfAction.type !== 'keep') changed.push('pdfs', 'readerState');
@@ -331,18 +414,29 @@ export async function deleteBookAtomic(bookId: string): Promise<void> {
 export async function getCover(bookId: string): Promise<Blob | null> {
   const db = await openDatabase();
   const tx = db.transaction(STORES.covers, 'readonly');
-  const record = await reqToPromise<BookCover | undefined>(
+  const record = await reqToPromise<StoredCoverRecord | undefined>(
     tx.objectStore(STORES.covers).get(bookId),
     'membaca sampul buku'
   );
-  return record?.blob ?? null;
+  return extractStoredBlob(record);
 }
 
 export async function putCover(bookId: string, blob: Blob): Promise<void> {
+  const prepared = await prepareStoredImage(blob, 'sampul buku');
   const db = await openDatabase();
   const tx = db.transaction(STORES.covers, 'readwrite');
-  tx.objectStore(STORES.covers).put({ bookId, blob } satisfies BookCover);
+  tx.objectStore(STORES.covers).put({
+    bookId,
+    ...prepared,
+  } satisfies StoredCoverRecord);
   await txDone(tx, 'menyimpan sampul buku');
+
+  const verified = await getCover(bookId);
+  if (!verified || verified.size !== prepared.byteLength) {
+    throw new DatabaseError(
+      'Verifikasi penyimpanan sampul gagal: ukuran berkas tidak cocok.'
+    );
+  }
   emitStoreChanges(['covers']);
 }
 
@@ -631,11 +725,50 @@ export async function saveProfile(profile: UserProfile): Promise<void> {
 }
 
 export async function getAvatar(): Promise<UserAvatar | undefined> {
-  return getSetting('avatar');
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.settings, 'readonly');
+  const record = await reqToPromise<SettingRecord<'avatar'> | undefined>(
+    tx.objectStore(STORES.settings).get('avatar'),
+    'membaca foto profil'
+  );
+  const raw = record?.value as StoredAvatarRecord | undefined;
+  if (!raw) return undefined;
+  const blob = extractStoredBlob(raw);
+  if (!blob) return undefined;
+  return {
+    blob,
+    updatedAt: raw.updatedAt,
+  };
 }
 
 export async function saveAvatar(avatar: UserAvatar): Promise<void> {
-  return setSetting('avatar', avatar);
+  const prepared = await prepareStoredImage(avatar.blob, 'foto profil');
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.settings, 'readwrite');
+  const stored: StoredAvatarRecord = {
+    ...prepared,
+    updatedAt: avatar.updatedAt,
+  };
+  tx.objectStore(STORES.settings).put({
+    key: 'avatar',
+    value: stored as unknown as UserAvatar,
+  } satisfies SettingRecord<'avatar'>);
+  await txDone(tx, 'menyimpan foto profil');
+
+  const verified = await getAvatar();
+  if (!verified || verified.blob.size !== prepared.byteLength) {
+    try {
+      const cleanupTx = db.transaction(STORES.settings, 'readwrite');
+      cleanupTx.objectStore(STORES.settings).delete('avatar');
+      await txDone(cleanupTx, 'membersihkan foto profil tidak valid');
+    } catch {
+      // Abaikan jika pembersihan gagal
+    }
+    throw new DatabaseError(
+      'Verifikasi penyimpanan foto profil gagal: ukuran berkas tidak cocok. Coba lagi.'
+    );
+  }
+  emitStoreChanges(['settings']);
 }
 
 export async function deleteAvatar(): Promise<void> {
@@ -657,10 +790,18 @@ export async function saveYearlyGoal(goal: YearlyGoal): Promise<void> {
 export async function getAllCovers(): Promise<BookCover[]> {
   const db = await openDatabase();
   const tx = db.transaction(STORES.covers, 'readonly');
-  return reqToPromise<BookCover[]>(
+  const records = await reqToPromise<StoredCoverRecord[]>(
     tx.objectStore(STORES.covers).getAll(),
     'membaca seluruh sampul buku'
   );
+  const normalized: BookCover[] = [];
+  for (const record of records) {
+    const blob = extractStoredBlob(record);
+    if (blob) {
+      normalized.push({ bookId: record.bookId, blob });
+    }
+  }
+  return normalized;
 }
 
 export interface DashboardRawData {
@@ -725,6 +866,21 @@ export async function importBackupAtomic(
   mode: 'merge' | 'replace',
   payload: BackupImportPayload
 ): Promise<void> {
+  const preparedCovers = await Promise.all(
+    payload.covers.map(async (cover) => ({
+      bookId: cover.bookId,
+      ...(await prepareStoredImage(cover.blob, 'impor sampul buku')),
+    }))
+  );
+  const coverBookIds = new Set(preparedCovers.map((c) => c.bookId));
+
+  const preparedAvatar = payload.avatar
+    ? {
+        ...(await prepareStoredImage(payload.avatar.blob, 'impor foto profil')),
+        updatedAt: payload.avatar.updatedAt,
+      }
+    : null;
+
   const db = await openDatabase();
   const tx = db.transaction(
     [
@@ -757,10 +913,13 @@ export async function importBackupAtomic(
   }
 
   for (const book of payload.books) {
-    bookStore.put(book);
+    const nextBook = coverBookIds.has(book.id)
+      ? { ...book, imageVersion: (book.imageVersion ?? 0) + 1 }
+      : book;
+    bookStore.put(nextBook);
   }
-  for (const cover of payload.covers) {
-    coverStore.put(cover);
+  for (const cover of preparedCovers) {
+    coverStore.put(cover satisfies StoredCoverRecord);
   }
   for (const log of payload.progressLogs) {
     logStore.put(log);
@@ -788,28 +947,49 @@ export async function importBackupAtomic(
   }
 
   if (mode === 'replace') {
-    if (payload.avatar) {
+    if (preparedAvatar) {
       settingStore.put({
         key: 'avatar',
-        value: payload.avatar,
+        value: preparedAvatar as unknown as UserAvatar,
       } satisfies SettingRecord<'avatar'>);
     } else {
       settingStore.delete('avatar');
     }
-  } else if (payload.avatar) {
+  } else if (preparedAvatar) {
     const existingAvatar = await reqToPromise<SettingRecord<'avatar'> | undefined>(
       settingStore.get('avatar'),
       'memeriksa foto profil'
     );
-    if (!existingAvatar?.value?.blob) {
+    const existingValid = extractStoredBlob(
+      existingAvatar?.value as StoredAvatarRecord | undefined
+    );
+    if (!existingValid) {
       settingStore.put({
         key: 'avatar',
-        value: payload.avatar,
+        value: preparedAvatar as unknown as UserAvatar,
       } satisfies SettingRecord<'avatar'>);
     }
   }
 
   await txDone(tx, 'mengimpor cadangan data');
+
+  for (const cover of preparedCovers) {
+    const verified = await getCover(cover.bookId);
+    if (!verified || verified.size !== cover.byteLength) {
+      throw new DatabaseError(
+        'Verifikasi impor sampul buku gagal: ukuran berkas tidak cocok.'
+      );
+    }
+  }
+  if (preparedAvatar && mode === 'replace') {
+    const verifiedAvatar = await getAvatar();
+    if (!verifiedAvatar || verifiedAvatar.blob.size !== preparedAvatar.byteLength) {
+      throw new DatabaseError(
+        'Verifikasi impor foto profil gagal: ukuran berkas tidak cocok.'
+      );
+    }
+  }
+
   emitStoreChanges([
     'books',
     'covers',
@@ -903,25 +1083,6 @@ function mapLegacyStatus(raw: string | undefined): BookStatus {
   if (raw === 'read') return 'read';
   if (raw === 'dnf') return 'paused';
   return 'want';
-}
-
-function dataUrlToBlob(dataUrl: string): Blob | null {
-  try {
-    const parts = dataUrl.split(',');
-    const header = parts[0];
-    const body = parts[1];
-    if (!header || !body) return null;
-    const mimeMatch = /^data:([^;]+);base64$/i.exec(header);
-    if (!mimeMatch || !mimeMatch[1]) return null;
-    const binary = atob(body);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return new Blob([bytes], { type: mimeMatch[1] });
-  } catch {
-    return null;
-  }
 }
 
 function makeMigrationId(prefix: string): string {

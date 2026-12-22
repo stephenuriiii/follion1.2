@@ -1,150 +1,97 @@
-interface CacheEntry {
-  url: string | null;
-  refs: number;
-  stale: boolean;
-  promise?: Promise<string | null>;
-}
+import { blobToDataUrl } from './imageHelpers';
 
-const entries = new Map<string, CacheEntry>();
+const dataUrlCache = new Map<string, string>();
+const inflightLoads = new Map<string, Promise<string | null>>();
 
 function makeKey(id: string, versionKey: string): string {
   return `${id}::${versionKey}`;
 }
 
-function revokeIfUnused(key: string, entry: CacheEntry): void {
-  if (entry.refs <= 0 && entry.stale) {
-    if (entry.url) {
-      try {
-        URL.revokeObjectURL(entry.url);
-      } catch {
-        // Abaikan jika URL sudah dicabut
-      }
-    }
-    entries.delete(key);
-  }
-}
-
-function markOlderStale(id: string, keepKey: string): void {
+function deleteKeysForId(id: string, keepKey?: string): void {
   const prefix = `${id}::`;
-  for (const [key, entry] of entries.entries()) {
+  for (const key of Array.from(dataUrlCache.keys())) {
     if (key.startsWith(prefix) && key !== keepKey) {
-      entry.stale = true;
-      revokeIfUnused(key, entry);
+      dataUrlCache.delete(key);
     }
   }
 }
 
-/** Menyimpan blob ke cache ObjectURL secara optimistik sebelum/saat DB sinkron. */
-export function primeCachedBlobUrl(
+/**
+ * Menyimpan data URL sampul ke cache memori per id+versionKey setelah validasi/penulisan.
+ * Tidak memakai ObjectURL sehingga tidak ada pencabutan URL yang memutus komponen lain.
+ */
+export async function primeCachedBlobUrl(
   id: string,
   versionKey: string,
   blob: Blob | null
-): string | null {
+): Promise<string | null> {
   const key = makeKey(id, versionKey);
-  markOlderStale(id, key);
-
-  const existing = entries.get(key);
-  if (existing) {
-    if (existing.url) {
-      try {
-        URL.revokeObjectURL(existing.url);
-      } catch {
-        // Abaikan
-      }
-    }
-    existing.url = blob ? URL.createObjectURL(blob) : null;
-    existing.stale = false;
-    existing.promise = undefined;
-    return existing.url;
+  if (!blob || blob.size <= 0) {
+    deleteKeysForId(id);
+    return null;
   }
 
-  const nextUrl = blob ? URL.createObjectURL(blob) : null;
-  entries.set(key, {
-    url: nextUrl,
-    refs: 0,
-    stale: false,
-  });
-  return nextUrl;
+  try {
+    const dataUrl = await blobToDataUrl(blob);
+    deleteKeysForId(id, key);
+    dataUrlCache.set(key, dataUrl);
+    return dataUrl;
+  } catch {
+    return null;
+  }
 }
 
-/** Menandai seluruh cache ObjectURL untuk id tertentu sebagai kedaluwarsa. */
+/** Menghapus seluruh cache sampul untuk id tertentu. */
 export function invalidateBlobCacheForId(id: string): void {
-  const prefix = `${id}::`;
-  for (const [key, entry] of entries.entries()) {
-    if (key.startsWith(prefix)) {
-      entry.stale = true;
-      revokeIfUnused(key, entry);
-    }
-  }
+  deleteKeysForId(id);
 }
 
-/** Mengambil/menggunakan ObjectURL ter-cache per id+updatedAt dan menambah ref-count. */
+/**
+ * Mengambil data URL sampul ter-cache per id+versionKey.
+ * Hasil kosong (null) atau gagal TIDAK pernah di-cache.
+ */
 export async function acquireCachedBlobUrl(
   id: string,
   versionKey: string,
   loadBlob: () => Promise<Blob | null>
 ): Promise<string | null> {
   const key = makeKey(id, versionKey);
-  let entry = entries.get(key);
-
-  if (entry && !entry.stale) {
-    entry.refs += 1;
-    if (entry.promise) {
-      return entry.promise;
-    }
-    return entry.url;
+  const cached = dataUrlCache.get(key);
+  if (cached) {
+    return cached;
   }
 
-  markOlderStale(id, key);
+  const pending = inflightLoads.get(key);
+  if (pending) {
+    return pending;
+  }
 
-  const newEntry: CacheEntry = {
-    url: null,
-    refs: 1,
-    stale: false,
-  };
-
-  newEntry.promise = loadBlob()
-    .then((blob) => {
-      if (newEntry.stale) {
+  const promise = loadBlob()
+    .then(async (blob) => {
+      if (!blob || blob.size <= 0) {
         return null;
       }
-      if (blob) {
-        newEntry.url = URL.createObjectURL(blob);
-      } else {
-        newEntry.url = null;
-      }
-      newEntry.promise = undefined;
-      return newEntry.url;
+      const dataUrl = await blobToDataUrl(blob);
+      deleteKeysForId(id, key);
+      dataUrlCache.set(key, dataUrl);
+      return dataUrl;
     })
-    .catch(() => {
-      newEntry.promise = undefined;
-      newEntry.url = null;
-      return null;
+    .catch(() => null)
+    .finally(() => {
+      inflightLoads.delete(key);
     });
 
-  entries.set(key, newEntry);
-  return newEntry.promise;
+  inflightLoads.set(key, promise);
+  return promise;
 }
 
-/** Melepas ref-count ObjectURL; langsung mencabut URL jika sudah kedaluwarsa dan tak terpakai. */
-export function releaseCachedBlobUrl(id: string, versionKey: string): void {
-  const key = makeKey(id, versionKey);
-  const entry = entries.get(key);
-  if (!entry) return;
-  entry.refs = Math.max(0, entry.refs - 1);
-  revokeIfUnused(key, entry);
+/** Dipertahankan sebagai no-op untuk kompatibilitas pemanggil; data URL tidak perlu dicabut. */
+export function releaseCachedBlobUrl(_id: string, _versionKey: string): void {
+  // Sengaja kosong: data URL tidak pernah di-revoke.
 }
 
-/** Menghapus dan mencabut seluruh ObjectURL ter-cache (misalnya saat Reset Data). */
+/** Menghapus seluruh cache data URL (misalnya saat Reset Data atau Impor). */
 export function clearAllBlobCache(): void {
-  for (const [key, entry] of entries.entries()) {
-    if (entry.url) {
-      try {
-        URL.revokeObjectURL(entry.url);
-      } catch {
-        // Abaikan
-      }
-    }
-    entries.delete(key);
-  }
+  dataUrlCache.clear();
+  inflightLoads.clear();
 }
